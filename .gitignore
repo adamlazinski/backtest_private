@@ -1,0 +1,26 @@
+.DS_Store
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Private market data must never be committed.
+data/**
+!data/.gitkeep
+!data/README.md
+*.csv
+!examples/data/*.csv
+*.parquet
+*.feather
+
+# Generated backtest artefacts.
+outputs/*
+!outputs/.gitkeep
