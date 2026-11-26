@@ -1,6 +1,7 @@
 from datetime import datetime, time, timezone
 from decimal import Decimal
 
+from coupled_mm.analysis import analyze_backtest
 from coupled_mm.config import (
     BacktestConfig,
     ExecutionConfig,
@@ -252,3 +253,7 @@ def test_exit_never_invents_more_size_than_visible_l1_depth() -> None:
     assert result.summary["net_pnl"] is None
     assert result.summary["marked_liquidation_pnl"] is None
     assert not [fill for fill in result.fills if fill.kind is FillKind.EXIT]
+    analysis = analyze_backtest(result, _config())
+    assert analysis["pnl"]["realised_net_pnl"] is None
+    assert analysis["pnl"]["realised_pnl_per_turnover_mwh"] is None
+    assert analysis["incomplete_sessions"]

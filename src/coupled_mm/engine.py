@@ -34,10 +34,28 @@ class SessionResult:
     local_date: str
     exit_timestamp: str
     status: str
-    actual_spread_b_minus_a: Decimal | None
-    target_spread_b_minus_a: Decimal
-    forecast_error: Decimal | None
+    actual_relation_value: Decimal | None
+    target_relation_value: Decimal
+    relation_error: Decimal | None
     message: str = ""
+
+    @property
+    def actual_spread_b_minus_a(self) -> Decimal | None:
+        """Compatibility alias for the default ``B - A`` relation."""
+
+        return self.actual_relation_value
+
+    @property
+    def target_spread_b_minus_a(self) -> Decimal:
+        """Compatibility alias for the default ``B - A`` relation."""
+
+        return self.target_relation_value
+
+    @property
+    def forecast_error(self) -> Decimal | None:
+        """Compatibility alias for relation error."""
+
+        return self.relation_error
 
 
 def _jsonable(value: object) -> object:
@@ -278,12 +296,15 @@ class BacktestEngine:
         self.order_manager.advance_through(timestamp, self.books)
 
         pair = self.config.pair
-        actual_spread: Decimal | None = None
-        forecast_error: Decimal | None = None
+        actual_relation: Decimal | None = None
+        relation_error: Decimal | None = None
         books_fresh = self._books_fresh(timestamp)
         if books_fresh:
-            actual_spread = self.books[pair.leg_b].mid - self.books[pair.leg_a].mid
-            forecast_error = actual_spread - pair.target_spread_b_minus_a
+            actual_relation = pair.relation_value(
+                self.books[pair.leg_a].mid,
+                self.books[pair.leg_b].mid,
+            )
+            relation_error = actual_relation - pair.target_relation_value
 
         problems: list[str] = []
         if not books_fresh:
@@ -341,9 +362,9 @@ class BacktestEngine:
                 local_date=local_date.isoformat(),
                 exit_timestamp=timestamp.isoformat(),
                 status=status,
-                actual_spread_b_minus_a=actual_spread,
-                target_spread_b_minus_a=pair.target_spread_b_minus_a,
-                forecast_error=forecast_error,
+                actual_relation_value=actual_relation,
+                target_relation_value=pair.target_relation_value,
+                relation_error=relation_error,
                 message="; ".join(problems),
             )
         )
@@ -493,6 +514,13 @@ class BacktestEngine:
             "max_abs_position_lots": {pair.leg_a: max_leg_a, pair.leg_b: max_leg_b},
             "end_positions": self.portfolio.quantities(),
             "fill_model": self.config.execution.fill_model,
+            "relation_name": pair.relation_name,
+            "relation_coefficients": {
+                pair.leg_a: pair.coefficient_a,
+                pair.leg_b: pair.coefficient_b,
+            },
+            "target_relation_value": pair.target_relation_value,
+            # Compatibility key for older consumers of the default B-A config.
             "target_spread_b_minus_a": pair.target_spread_b_minus_a,
             "sessions": [asdict(session) for session in self.sessions],
         }

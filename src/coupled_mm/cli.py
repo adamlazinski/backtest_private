@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .analysis import analyze_backtest
 from .config import load_config
 from .data import load_quotes, load_trades
 from .engine import BacktestEngine, _jsonable
@@ -39,8 +40,20 @@ def main(argv: list[str] | None = None) -> int:
     if config.execution.fill_model == "trade_queue" and args.trades is None:
         raise SystemExit("fill_model=trade_queue requires --trades")
 
-    quotes = load_quotes(args.quotes, config.instruments)
-    trades = [] if args.trades is None else load_trades(args.trades, config.instruments)
+    quotes = load_quotes(
+        args.quotes,
+        config.instruments,
+        column_mapping=config.data.quote_columns,
+    )
+    trades = (
+        []
+        if args.trades is None
+        else load_trades(
+            args.trades,
+            config.instruments,
+            column_mapping=config.data.trade_columns,
+        )
+    )
     result = BacktestEngine(config).run([*quotes, *trades])
     result.write(args.output_dir)
 
@@ -50,9 +63,17 @@ def main(argv: list[str] | None = None) -> int:
     manifest = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "engine_version": __version__,
-        "schema_version": "energy_csv_v1",
+        "schema_version": "energy_market_v2",
         "python": platform.python_version(),
         "fill_model": config.execution.fill_model,
+        "input_formats": {
+            "quotes": args.quotes.suffix.lower(),
+            "trades": None if args.trades is None else args.trades.suffix.lower(),
+        },
+        "source_columns": {
+            "quotes": config.data.quote_columns,
+            "trades": config.data.trade_columns,
+        },
         "records": {"quotes": len(quotes), "trades": len(trades)},
         "event_range": {
             "first": min(event.timestamp for event in [*quotes, *trades]).isoformat(),
@@ -65,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
     }
     with (args.output_dir / "manifest.json").open("w", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=2)
+        handle.write("\n")
+
+    with (args.output_dir / "analysis.json").open("w", encoding="utf-8") as handle:
+        json.dump(_jsonable(analyze_backtest(result, config)), handle, indent=2, ensure_ascii=False)
         handle.write("\n")
 
     print(json.dumps(_jsonable(result.summary), indent=2, ensure_ascii=False))

@@ -26,7 +26,8 @@ trades_2026-01-15.csv
 
 Pliki mogą mieć inne nazwy przekazane w CLI, ale ich schemat pozostaje taki sam.
 Surowe CSV są prywatne i nie powinny trafiać do Gita. W repo może znajdować się
-wyłącznie mały, syntetyczny fixture.
+wyłącznie mały, syntetyczny fixture. Ten sam model logiczny jest obsługiwany w
+Parquet; instrukcję mapowania nazw kolumn opisuje [parquet_input.md](parquet_input.md).
 
 ## 2. Czas
 
@@ -242,7 +243,7 @@ co najmniej:
 - liczbę zaakceptowanych rekordów quote i trade,
 - zakres timestampów,
 - kompletny snapshot configu,
-- wersję schematu, np. `energy_csv_v1`.
+- wersję schematu, np. `energy_market_v2`.
 
 Dzięki temu prywatnych danych nie trzeba publikować, aby jednoznacznie wskazać,
 na jakim zbiorze powstał wynik.

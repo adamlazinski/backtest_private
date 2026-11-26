@@ -16,13 +16,26 @@ _MICROSECONDS_PER_SECOND = 1_000_000
 
 @dataclass(frozen=True, slots=True)
 class CoupledFairValues:
-    """Auditable fair values for the two legs of the coupled relation."""
+    """Auditable fair values for a two-leg linear relation."""
 
     leg_a: Decimal
     leg_b: Decimal
-    observed_spread_b_minus_a: Decimal
-    fair_spread_b_minus_a: Decimal
+    observed_relation_value: Decimal
+    fair_relation_value: Decimal
+    target_relation_value: Decimal
     target_weight: Decimal
+
+    @property
+    def observed_spread_b_minus_a(self) -> Decimal:
+        """Compatibility alias for configs using the default ``B - A`` relation."""
+
+        return self.observed_relation_value
+
+    @property
+    def fair_spread_b_minus_a(self) -> Decimal:
+        """Compatibility alias for configs using the default ``B - A`` relation."""
+
+        return self.fair_relation_value
 
 
 def _require_aware(value: datetime, name: str) -> None:
@@ -63,6 +76,8 @@ def causal_target_weight(
     start = decimal(start_weight)
     end = decimal(end_weight)
     exponent = decimal(gamma)
+    if not all(value.is_finite() for value in (start, end, exponent)):
+        raise ValueError("target-weight parameters must be finite")
     if not ZERO <= start <= ONE:
         raise ValueError("start_weight must be in [0, 1]")
     if not ZERO <= end <= ONE:
@@ -109,43 +124,58 @@ def session_target_weight(
 def coupled_fair_values(
     mid_a: object,
     mid_b: object,
-    target_spread_b_minus_a: object,
+    target_relation_value: object,
     target_weight: object,
     *,
     confidence_a: object = ONE,
     confidence_b: object = ONE,
+    coefficient_a: object = Decimal("-1"),
+    coefficient_b: object = ONE,
 ) -> CoupledFairValues:
-    """Project two observed mids towards a weighted terminal relation.
+    """Project two mids towards a weighted target ``a * A + b * B``.
 
     ``confidence_a`` and ``confidence_b`` are penalties for moving a leg away from
     its observed mid. Consequently, the leg with greater confidence moves less.
+    The default coefficients ``a=-1, b=1`` are the familiar ``B - A`` spread.
     """
 
     observed_a = decimal(mid_a)
     observed_b = decimal(mid_b)
-    terminal_spread = decimal(target_spread_b_minus_a)
+    target = decimal(target_relation_value)
     weight = decimal(target_weight)
     penalty_a = decimal(confidence_a)
     penalty_b = decimal(confidence_b)
+    a = decimal(coefficient_a)
+    b = decimal(coefficient_b)
 
+    if not all(
+        value.is_finite()
+        for value in (observed_a, observed_b, target, weight, penalty_a, penalty_b, a, b)
+    ):
+        raise ValueError("fair-value inputs must be finite")
     if not ZERO <= weight <= ONE:
         raise ValueError("target_weight must be in [0, 1]")
     if penalty_a <= ZERO or penalty_b <= ZERO:
         raise ValueError("confidences must be positive")
+    if a == ZERO or b == ZERO:
+        raise ValueError("relation coefficients must be finite and non-zero")
 
-    observed_spread = observed_b - observed_a
-    spread_adjustment = weight * (terminal_spread - observed_spread)
-    total_penalty = penalty_a + penalty_b
+    observed_relation = a * observed_a + b * observed_b
+    relation_adjustment = weight * (target - observed_relation)
+    denominator = (a * a / penalty_a) + (b * b / penalty_b)
+    adjustment_a = relation_adjustment * (a / penalty_a) / denominator
+    adjustment_b = relation_adjustment * (b / penalty_b) / denominator
 
-    fair_a = observed_a - (penalty_b / total_penalty) * spread_adjustment
-    fair_b = observed_b + (penalty_a / total_penalty) * spread_adjustment
-    fair_spread = observed_spread + spread_adjustment
+    fair_a = observed_a + adjustment_a
+    fair_b = observed_b + adjustment_b
+    fair_relation = a * fair_a + b * fair_b
 
     return CoupledFairValues(
         leg_a=fair_a,
         leg_b=fair_b,
-        observed_spread_b_minus_a=observed_spread,
-        fair_spread_b_minus_a=fair_spread,
+        observed_relation_value=observed_relation,
+        fair_relation_value=fair_relation,
+        target_relation_value=target,
         target_weight=weight,
     )
 
@@ -164,10 +194,12 @@ def fair_values_from_config(
     return coupled_fair_values(
         mid_a,
         mid_b,
-        pair.target_spread_b_minus_a,
+        pair.target_relation_value,
         weight,
         confidence_a=strategy.confidence_a,
         confidence_b=strategy.confidence_b,
+        coefficient_a=pair.coefficient_a,
+        coefficient_b=pair.coefficient_b,
     )
 
 

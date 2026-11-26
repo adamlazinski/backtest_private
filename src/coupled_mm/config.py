@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time
 from pathlib import Path
 from typing import Any
@@ -34,13 +34,91 @@ class PairConfig:
     leg_a: str
     leg_b: str
     target_spread_b_minus_a: object
+    coefficient_a: object = -1
+    coefficient_b: object = 1
+    relation_name: str = "leg_b_minus_leg_a"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "target_spread_b_minus_a", decimal(self.target_spread_b_minus_a))
-        if not self.target_spread_b_minus_a.is_finite():
-            raise ValueError("target spread must be finite")
+        object.__setattr__(self, "coefficient_a", decimal(self.coefficient_a))
+        object.__setattr__(self, "coefficient_b", decimal(self.coefficient_b))
+        values = (
+            self.target_spread_b_minus_a,
+            self.coefficient_a,
+            self.coefficient_b,
+        )
+        if not all(value.is_finite() for value in values):
+            raise ValueError("relation target and coefficients must be finite")
         if not self.leg_a or not self.leg_b or self.leg_a == self.leg_b:
             raise ValueError("leg_a and leg_b must be distinct non-empty IDs")
+        if not self.relation_name.strip():
+            raise ValueError("relation_name cannot be empty")
+        if self.coefficient_a == 0 or self.coefficient_b == 0:
+            raise ValueError("both relation coefficients must be non-zero")
+
+    @property
+    def target_relation_value(self):
+        """Canonical name for the target of ``a * A + b * B``.
+
+        ``target_spread_b_minus_a`` remains as a compatibility field for old
+        configs. New configs should use ``target_relation_value``.
+        """
+
+        return self.target_spread_b_minus_a
+
+    def relation_value(self, leg_a_value: object, leg_b_value: object):
+        return self.coefficient_a * decimal(leg_a_value) + self.coefficient_b * decimal(
+            leg_b_value
+        )
+
+
+_QUOTE_FIELD_NAMES = (
+    "timestamp",
+    "contract_id",
+    "bid_price",
+    "bid_size",
+    "ask_price",
+    "ask_size",
+)
+_TRADE_FIELD_NAMES = ("timestamp", "contract_id", "price", "size", "aggressor_side")
+_QUOTE_FIELDS = frozenset(_QUOTE_FIELD_NAMES)
+_TRADE_FIELDS = frozenset(_TRADE_FIELD_NAMES)
+
+
+def _default_quote_columns() -> dict[str, str]:
+    return {field_name: field_name for field_name in _QUOTE_FIELD_NAMES}
+
+
+def _default_trade_columns() -> dict[str, str]:
+    return {field_name: field_name for field_name in _TRADE_FIELD_NAMES}
+
+
+@dataclass(frozen=True, slots=True)
+class DataConfig:
+    """Canonical-to-source column mapping for CSV and Parquet market data."""
+
+    quote_columns: dict[str, str] = field(default_factory=_default_quote_columns)
+    trade_columns: dict[str, str] = field(default_factory=_default_trade_columns)
+
+    def __post_init__(self) -> None:
+        for label, mapping, required in (
+            ("quote_columns", self.quote_columns, _QUOTE_FIELDS),
+            ("trade_columns", self.trade_columns, _TRADE_FIELDS),
+        ):
+            if not isinstance(mapping, dict):
+                raise ValueError(f"{label} must be a JSON object")
+            if set(mapping) != required:
+                missing = sorted(required - set(mapping))
+                unknown = sorted(set(mapping) - required)
+                raise ValueError(
+                    f"{label} must map exactly the canonical fields; "
+                    f"missing={missing}, unknown={unknown}"
+                )
+            if any(not isinstance(value, str) or not value.strip() for value in mapping.values()):
+                raise ValueError(f"{label} source names must be non-empty strings")
+            if len(set(mapping.values())) != len(mapping):
+                raise ValueError(f"{label} source names must be unique")
+            object.__setattr__(self, label, dict(mapping))
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +269,7 @@ class BacktestConfig:
     strategy: StrategyConfig
     risk: RiskConfig
     execution: ExecutionConfig
+    data: DataConfig = field(default_factory=DataConfig)
 
     def __post_init__(self) -> None:
         required = {self.pair.leg_a, self.pair.leg_b}
@@ -212,15 +291,42 @@ class BacktestConfig:
 def config_from_dict(raw: dict[str, Any]) -> BacktestConfig:
     _reject_unknown(
         raw,
-        {"pair", "instruments", "session", "strategy", "risk", "execution"},
+        {"pair", "instruments", "session", "strategy", "risk", "execution", "data"},
         "top-level",
     )
     pair_raw = _require(raw, "pair")
-    _reject_unknown(pair_raw, {"leg_a", "leg_b", "target_spread_b_minus_a"}, "pair")
+    _reject_unknown(
+        pair_raw,
+        {
+            "leg_a",
+            "leg_b",
+            "target_spread_b_minus_a",
+            "target_relation_value",
+            "coefficient_a",
+            "coefficient_b",
+            "relation_name",
+        },
+        "pair",
+    )
+    target_keys = {
+        key
+        for key in ("target_spread_b_minus_a", "target_relation_value")
+        if key in pair_raw
+    }
+    if len(target_keys) != 1:
+        raise ValueError(
+            "pair requires exactly one of target_relation_value or "
+            "target_spread_b_minus_a"
+        )
     pair = PairConfig(
         leg_a=_require(pair_raw, "leg_a"),
         leg_b=_require(pair_raw, "leg_b"),
-        target_spread_b_minus_a=_require(pair_raw, "target_spread_b_minus_a"),
+        target_spread_b_minus_a=pair_raw.get(
+            "target_relation_value", pair_raw.get("target_spread_b_minus_a")
+        ),
+        coefficient_a=pair_raw.get("coefficient_a", -1),
+        coefficient_b=pair_raw.get("coefficient_b", 1),
+        relation_name=pair_raw.get("relation_name", "leg_b_minus_leg_a"),
     )
 
     instruments_raw = _require(raw, "instruments")
@@ -228,7 +334,16 @@ def config_from_dict(raw: dict[str, Any]) -> BacktestConfig:
     for contract_id, item in instruments_raw.items():
         _reject_unknown(
             item,
-            {"tick_size", "lot_size", "mwh_per_lot", "allow_negative_price"},
+            {
+                "tick_size",
+                "lot_size",
+                "mwh_per_lot",
+                "allow_negative_price",
+                "market",
+                "delivery_start",
+                "delivery_end",
+                "price_unit",
+            },
             f"instrument {contract_id}",
         )
         instruments[contract_id] = Instrument(
@@ -237,6 +352,10 @@ def config_from_dict(raw: dict[str, Any]) -> BacktestConfig:
             lot_size=decimal(item.get("lot_size", 1)),
             mwh_per_lot=decimal(item.get("mwh_per_lot", 1)),
             allow_negative_price=bool(item.get("allow_negative_price", True)),
+            market=item.get("market"),
+            delivery_start=item.get("delivery_start"),
+            delivery_end=item.get("delivery_end"),
+            price_unit=item.get("price_unit", "EUR/MWh"),
         )
 
     session_raw = _require(raw, "session")
@@ -335,7 +454,15 @@ def config_from_dict(raw: dict[str, Any]) -> BacktestConfig:
         taker_fee_rate=execution_raw.get("taker_fee_rate", 0),
         exit_slippage_ticks=int(execution_raw.get("exit_slippage_ticks", 0)),
     )
-    return BacktestConfig(pair, instruments, session, strategy, risk, execution)
+    data_raw = raw.get("data", {})
+    if not isinstance(data_raw, dict):
+        raise ValueError("data must be a JSON object")
+    _reject_unknown(data_raw, {"quote_columns", "trade_columns"}, "data")
+    data = DataConfig(
+        quote_columns=data_raw.get("quote_columns", _default_quote_columns()),
+        trade_columns=data_raw.get("trade_columns", _default_trade_columns()),
+    )
+    return BacktestConfig(pair, instruments, session, strategy, risk, execution, data)
 
 
 def load_config(path: str | Path) -> BacktestConfig:

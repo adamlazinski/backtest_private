@@ -2,20 +2,31 @@
   "pair": {
     "leg_a": "POWER_1200",
     "leg_b": "POWER_1230",
-    "target_spread_b_minus_a": "-5.0"
+    "relation_name": "power_1230_minus_power_1200",
+    "coefficient_a": "-1",
+    "coefficient_b": "1",
+    "target_relation_value": "-5.0"
   },
   "instruments": {
     "POWER_1200": {
       "tick_size": "0.5",
       "lot_size": "1",
       "mwh_per_lot": "1",
-      "allow_negative_price": true
+      "allow_negative_price": true,
+      "market": "EXAMPLE",
+      "delivery_start": "2026-01-15T12:00:00+01:00",
+      "delivery_end": "2026-01-15T12:30:00+01:00",
+      "price_unit": "EUR/MWh"
     },
     "POWER_1230": {
       "tick_size": "0.5",
       "lot_size": "1",
       "mwh_per_lot": "1",
-      "allow_negative_price": true
+      "allow_negative_price": true,
+      "market": "EXAMPLE",
+      "delivery_start": "2026-01-15T12:30:00+01:00",
+      "delivery_end": "2026-01-15T13:00:00+01:00",
+      "price_unit": "EUR/MWh"
     }
   },
   "session": {

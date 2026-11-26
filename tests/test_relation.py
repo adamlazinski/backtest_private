@@ -94,6 +94,22 @@ def test_fair_projection_respects_confidence_and_partial_weight() -> None:
     assert fair.leg_b == Decimal("96.875")
 
 
+def test_linear_relation_supports_cross_market_or_cross_tenor_coefficients() -> None:
+    fair = coupled_fair_values(
+        "100",
+        "90",
+        "100",
+        "1",
+        coefficient_a="2",
+        coefficient_b="-1",
+    )
+
+    assert fair.observed_relation_value == Decimal("110")
+    assert fair.fair_relation_value == Decimal("100")
+    assert fair.leg_a == Decimal("96")
+    assert fair.leg_b == Decimal("92")
+
+
 def test_config_adapter_uses_local_session_clocks() -> None:
     session = SessionConfig(
         timezone="Europe/Warsaw",

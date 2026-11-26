@@ -10,6 +10,7 @@ from coupled_mm.config import (
     StrategyConfig,
 )
 from coupled_mm.domain import BookQuote, Instrument, Side
+from coupled_mm.quoting import CoupledQuoteModel, build_coupled_quotes
 from coupled_mm.strategy import CoupledMarketMaker
 
 
@@ -112,3 +113,16 @@ def test_inventory_on_leg_a_cross_skews_quotes_on_leg_b() -> None:
     # cross = k_common - k_spread = 1.5, so long A lowers both B quotes by 1.5.
     assert long_a[("B", Side.BID)].price == flat[("B", Side.BID)].price - D("1.5")
     assert long_a[("B", Side.ASK)].price == flat[("B", Side.ASK)].price - D("1.5")
+
+
+def test_simple_quote_model_returns_a_plan_without_submitting_orders() -> None:
+    config = _config()
+    positions = {"A": D("0"), "B": D("0")}
+
+    plan = CoupledQuoteModel(config).build(EXIT, _books(), positions)
+    convenience_plan = build_coupled_quotes(config, EXIT, _books(), positions)
+
+    assert plan is not None
+    assert convenience_plan == plan
+    assert plan.fair_values.fair_relation_value == D("-5")
+    assert len(plan.intents) == 4

@@ -2,7 +2,10 @@
   "pair": {
     "leg_a": "POWER_1200",
     "leg_b": "POWER_1230",
-    "target_spread_b_minus_a": "5.0"
+    "relation_name": "power_1230_minus_power_1200_placebo",
+    "coefficient_a": "-1",
+    "coefficient_b": "1",
+    "target_relation_value": "5.0"
   },
   "instruments": {
     "POWER_1200": {

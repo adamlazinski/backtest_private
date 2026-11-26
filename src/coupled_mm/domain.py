@@ -71,6 +71,10 @@ class Instrument:
     lot_size: Decimal = Decimal("1")
     mwh_per_lot: Decimal = Decimal("1")
     allow_negative_price: bool = True
+    market: str | None = None
+    delivery_start: str | None = None
+    delivery_end: str | None = None
+    price_unit: str = "EUR/MWh"
 
     def __post_init__(self) -> None:
         for name in ("tick_size", "lot_size", "mwh_per_lot"):
@@ -82,6 +86,12 @@ class Instrument:
             raise ValueError("instrument numerics must be finite")
         if self.tick_size <= 0 or self.lot_size <= 0 or self.mwh_per_lot <= 0:
             raise ValueError("tick_size, lot_size and mwh_per_lot must be positive")
+        for name in ("market", "delivery_start", "delivery_end"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string when present")
+        if not isinstance(self.price_unit, str) or not self.price_unit.strip():
+            raise ValueError("price_unit must be a non-empty string")
 
 
 @dataclass(frozen=True, slots=True)

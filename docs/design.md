@@ -6,7 +6,13 @@ Backtester ma oceniać market making na dwóch powiązanych kontraktach:
 
 - `A` — kontrakt na 12:00,
 - `B` — kontrakt na 12:30,
-- teza strategii — o 11:45 spread `B - A` wyniesie `-5` punktów.
+- teza strategii — o 11:45 zdefiniowana relacja cenowa osiągnie target.
+
+Domyślną relacją jest spread `B - A = -5`, ale config dopuszcza ogólną relację
+liniową `a * A + b * B = target`. To pozwala bez zmian w silniku opisać np.
+`FR - UK`, albo zależność ceny kontraktu półgodzinnego i dwugodzinnego. Nadal
+obsługiwane są dokładnie dwie nogi na run; koszyk trzech lub większej liczby
+kontraktów wymaga osobnego rozszerzenia modelu ryzyka i execution.
 
 Do 11:45 strategia może wystawiać pasywne zlecenia po obu stronach obu
 kontraktów. Teza o spreadzie wpływa na fair value i kwoty, ale **nie jest ceną
@@ -135,30 +141,30 @@ Przy wyszukiwaniu w szeregu używamy ostatniego elementu `<= t`. Terminalna teza
 Niech:
 
 - `m_A`, `m_B` — aktualne midy,
-- `s_obs = m_B - m_A` — obserwowany spread,
-- `s_target = -5`,
+- `r_obs = a * m_A + b * m_B` — obserwowana relacja,
+- `r_target` — target relacji,
 - `lambda(t)` — deterministyczna waga zbieżności z przedziału `[0, 1]`, rosnąca
   w kierunku 11:45,
 - `c_A`, `c_B` — dodatnie zaufanie do obu midów.
 
-Definiujemy:
+Definiujemy `delta = lambda(t) * (r_target - r_obs)`. Fair values są minimalną
+ważoną korektą midów, która realizuje ten delta:
 
 ```text
-delta = lambda(t) * (s_target - s_obs)
-
-fair_A = m_A - c_B / (c_A + c_B) * delta
-fair_B = m_B + c_A / (c_A + c_B) * delta
+denom = a^2 / c_A + b^2 / c_B
+fair_A = m_A + delta * (a / c_A) / denom
+fair_B = m_B + delta * (b / c_B) / denom
 ```
 
 Wtedy:
 
 ```text
-fair_B - fair_A = (1 - lambda) * s_obs + lambda * s_target
+a * fair_A + b * fair_B = (1 - lambda) * r_obs + lambda * r_target
 ```
 
-Przy równych wagach, `m_A = m_B = 100` i `lambda = 1` otrzymujemy
-`fair_A = 102.5`, `fair_B = 97.5`. Korekta rozkłada się symetrycznie na obie
-nogi.
+Przy `a=-1`, `b=1`, równych wagach, `m_A = m_B = 100` i `lambda = 1`
+otrzymujemy `fair_A = 102.5`, `fair_B = 97.5`. To jest zgodne z
+`fair_B - fair_A = -5`; większe `c_i` oznacza, że dana noga porusza się mniej.
 
 Przykładowa ścieżka zbieżności:
 
