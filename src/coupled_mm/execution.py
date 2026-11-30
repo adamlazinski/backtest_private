@@ -24,11 +24,21 @@ RiskCheck = Callable[[QuoteIntent, Iterable[Order]], bool]
 
 
 class OrderManager:
-    """Deterministic post-only lifecycle with placement/cancel latency and L1 queue."""
+    """Deterministic post-only lifecycle with placement/cancel latency and L1 queue.
+
+    ``orders`` is the complete immutable-in-membership audit trail.  The replay
+    hot path deliberately uses ``_active_orders`` only: in the two-leg, one
+    quote-per-side strategy it is bounded by four live or pending orders rather
+    than by every order submitted earlier in the day.
+    """
 
     def __init__(self, config: BacktestConfig) -> None:
         self.config = config
         self.orders: dict[str, Order] = {}
+        self._active_orders: dict[str, Order] = {}
+        # Orders that became terminal while advancing time must contribute their
+        # final partial touch interval before they disappear from the hot index.
+        self._recently_closed: list[Order] = []
         self.fills: list[Fill] = []
         self._ids = count(1)
         self.n_post_only_rejects = 0
@@ -43,7 +53,14 @@ class OrderManager:
         }
 
     def open_orders(self) -> list[Order]:
-        return [order for order in self.orders.values() if order.is_open]
+        return list(self._active_orders.values())
+
+    def _retire(self, order: Order) -> None:
+        """Remove a terminal order from the hot index, retaining audit history."""
+
+        removed = self._active_orders.pop(order.order_id, None)
+        if removed is not None and order.activated_at is not None:
+            self._recently_closed.append(order)
 
     def submit(self, intent: QuoteIntent, now: datetime) -> Order:
         latency = timedelta(milliseconds=self.config.execution.new_order_latency_ms)
@@ -58,6 +75,7 @@ class OrderManager:
             reason=intent.reason,
         )
         self.orders[order.order_id] = order
+        self._active_orders[order.order_id] = order
         return order
 
     def request_cancel(self, order: Order, now: datetime) -> None:
@@ -80,6 +98,7 @@ class OrderManager:
             return
         order.status = OrderStatus.CANCELLED
         order.closed_at = timestamp
+        self._retire(order)
 
     def _activate(self, order: Order, timestamp: datetime, books: dict[str, BookQuote]) -> None:
         if order.status is not OrderStatus.PENDING:
@@ -133,6 +152,9 @@ class OrderManager:
                 )
             ):
                 self._activate(order, order.active_at, books)
+                if not order.is_open:
+                    self._retire(order)
+                    continue
             if order.cancel_effective_at is not None and before(order.cancel_effective_at):
                 self._cancel(order, order.cancel_effective_at)
                 continue
@@ -147,7 +169,9 @@ class OrderManager:
 
         if end <= start:
             return
-        for order in self.orders.values():
+        # ``_recently_closed`` is normally empty.  It preserves the interval up
+        # to a cancellation that became effective between two market events.
+        for order in [*self._active_orders.values(), *self._recently_closed]:
             if order.activated_at is None or order.contract_id not in books:
                 continue
             interval_start = max(start, order.activated_at)
@@ -159,6 +183,7 @@ class OrderManager:
             if order.price == touch:
                 seconds = Decimal(str((interval_end - interval_start).total_seconds()))
                 self.seconds_at_touch[(order.contract_id, order.side)] += seconds
+        self._recently_closed.clear()
 
     def advance_before(self, timestamp: datetime, books: dict[str, BookQuote]) -> None:
         self._advance(timestamp, books, inclusive=False)
@@ -219,6 +244,7 @@ class OrderManager:
         if order.remaining == 0:
             order.status = OrderStatus.FILLED
             order.closed_at = timestamp
+            self._retire(order)
         elif order.cancel_effective_at is not None:
             order.status = OrderStatus.CANCEL_PENDING
         else:
@@ -287,7 +313,7 @@ class OrderManager:
         if self.config.execution.fill_model != "quote_through":
             return []
         fills: list[Fill] = []
-        for order in list(self.open_orders()):
+        for order in self.open_orders():
             if order.order_id not in eligible_ids or order.contract_id != quote.contract_id:
                 continue
             crossed_through = (
@@ -319,7 +345,7 @@ class OrderManager:
         for quote in quotes:
             by_contract.setdefault(quote.contract_id, []).append(quote)
         fills: list[Fill] = []
-        for order in list(self.open_orders()):
+        for order in self.open_orders():
             if order.order_id not in eligible_ids:
                 continue
             proofs = by_contract.get(order.contract_id, [])

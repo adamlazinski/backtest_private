@@ -233,6 +233,24 @@ def test_quote_through_batch_keeps_transient_cross_proof() -> None:
     assert order.status is OrderStatus.FILLED
 
 
+def test_terminal_order_leaves_hot_index_but_remains_in_audit_history() -> None:
+    manager = OrderManager(_config(queue_fraction="0"))
+    order = manager.submit(_intent(Side.BID, "99"), NOW)
+    books = {"A": _book()}
+    manager.advance_through(NOW, books)
+
+    fills = manager.match_trade(
+        Trade(NOW + timedelta(seconds=1), "A", D("99"), D("1"), AggressorSide.SELL),
+        manager.eligible_order_ids(NOW + timedelta(seconds=1)),
+        books,
+    )
+
+    assert len(fills) == 1
+    assert manager.open_orders() == []
+    assert manager.orders[order.order_id] is order
+    assert order.status is OrderStatus.FILLED
+
+
 def test_partial_order_is_cancelled_for_replenishment_but_exact_order_is_reused() -> None:
     manager = OrderManager(_config(cancel_latency_ms=10))
     order = manager.submit(_intent(Side.BID, "99", quantity="2"), NOW)
