@@ -71,6 +71,67 @@ Mapa ma zawierać dokładnie wszystkie pola kanoniczne i każda wskazana kolumna
 źródłowa musi istnieć. Pomyłka w nazwie nie prowadzi do cichego pustego runu —
 loader zakończy się czytelnym błędem przed uruchomieniem backtestu.
 
+## Horyzontalny order book z kilkoma poziomami
+
+Najwygodniejszy układ wejścia to **jeden wiersz na `(timestamp, contract_id)`**.
+Poziomy książki mogą pozostać horyzontalnie w tym samym pliku, na przykład:
+
+```text
+event_time, instrument,
+bid_px_1, bid_qty_1, ask_px_1, ask_qty_1,
+bid_px_2, bid_qty_2, ask_px_2, ask_qty_2,
+...,
+bid_px_5, bid_qty_5, ask_px_5, ask_qty_5
+```
+
+W obecnym MVP model sygnału, kolejka i wymuszone wyjście są celowo modelem
+**L1**. W konfiguracji wskaż więc kolumny pierwszego poziomu:
+
+```json
+"data": {
+  "quote_columns": {
+    "timestamp": "event_time",
+    "contract_id": "instrument",
+    "bid_price": "bid_px_1",
+    "bid_size": "bid_qty_1",
+    "ask_price": "ask_px_1",
+    "ask_size": "ask_qty_1"
+  },
+  "trade_columns": {
+    "timestamp": "event_time",
+    "contract_id": "instrument",
+    "price": "trade_px",
+    "size": "trade_qty",
+    "aggressor_side": "aggressor_side"
+  }
+}
+```
+
+Kolumny `_2`–`_5` są bezpiecznie pomijane przez reader (nie są nawet ładowane
+do pamięci). Nie oznacza to, że są wykorzystane w symulacji: nie ma jeszcze
+modelu kolejki L2 ani sweepu po głębokości. Dzięki temu wynik nie przypisuje
+sobie fikcyjnej precyzji. Zachowaj te kolumny w źródłowym Parquet — staną się
+wejściem do późniejszego modelu L2, bez zmiany archiwum danych.
+
+Każdy wiersz musi zawierać poprawny, nie-crossed top of book:
+`bid_px_1 < ask_px_1`, nieujemne rozmiary i cenę zgodną z tickiem instrumentu.
+Wiersze uporządkuj rosnąco po `event_time`; gdy dwa zdarzenia tego samego
+kontraktu mają ten sam czas, dodaj rosnące `sequence`. Timestamp musi mieć
+strefę/offset, np. `2026-01-15T11:00:00.123+01:00` albo być typem Parquet
+`timestamp` z timezone.
+
+Jeśli dostawca zapisuje oba kontrakty jako osobne zestawy kolumn w **jednym
+szerokim wierszu** (np. `POWER_1200_bid_px_1` oraz `POWER_1230_bid_px_1`),
+najpierw znormalizuj go do powyższej postaci long: dwa wiersze z odpowiednim
+`contract_id`. Obecny loader nie zgaduje identyfikatora kontraktu z nazw
+kolumn, aby nie pomylić nóg relacji.
+
+Do `fill_model: "trade_queue"` potrzebny jest także plik trades z kierunkiem
+agresora: `SELL` może wypełnić nasz bid, a `BUY` nasz ask. Sam order book L1
+nie wystarcza do uczciwego odtworzenia kolejki. Gdy nie masz trade’ów, można
+uruchomić scenariusz `quote_through`, ale należy go traktować jako mniej
+wiarygodny sensitivity test, a nie wynik bazowy.
+
 ## Uruchomienie
 
 ```bash

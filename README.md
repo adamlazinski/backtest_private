@@ -72,7 +72,9 @@ mnożniki, limity oraz realistyczny parametr kolejki.
 `--quotes` i `--trades` przyjmują CSV, `.parquet` albo `.pq`. Format wykrywany
 jest po rozszerzeniu. Jeśli dostawca używa nazw typu `event_time`, `instrument`
 i `best_bid`, ustawiasz je jednorazowo w sekcji `data` configu — bez zmian w
-Pythonie. Gotowy wzór znajduje się w [docs/parquet_input.md](docs/parquet_input.md).
+Pythonie. Horyzontalny Parquet z poziomami L1…L5 jest obsługiwany przez
+mapowanie L1; szczegółowy gotowy wzór i granice obecnego modelu są w
+[docs/parquet_input.md](docs/parquet_input.md).
 
 Każdy run zapisuje obok surowych raportów:
 
