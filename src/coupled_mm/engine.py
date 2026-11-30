@@ -3,9 +3,10 @@ from __future__ import annotations
 import csv
 import json
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from heapq import heapify, heappop, heappush
 from pathlib import Path
 from typing import Iterable
 
@@ -38,6 +39,14 @@ class SessionResult:
     target_relation_value: Decimal
     relation_error: Decimal | None
     message: str = ""
+    net_pnl: Decimal | None = None
+    fees: Decimal = ZERO
+    maker_execution_edge: Decimal = ZERO
+    exit_execution_edge: Decimal = ZERO
+    common_mtm_pnl: Decimal = ZERO
+    spread_mtm_pnl: Decimal = ZERO
+    pnl_identity_error: Decimal | None = None
+    pnl_by_contract: dict[str, dict[str, Decimal | None]] = field(default_factory=dict)
 
     @property
     def actual_spread_b_minus_a(self) -> Decimal | None:
@@ -132,10 +141,12 @@ class BacktestResult:
                     "remaining",
                     "submitted_at",
                     "active_at",
+                    "activated_at",
                     "status",
                     "cancel_requested_at",
                     "cancel_effective_at",
                     "queue_ahead",
+                    "closed_at",
                     "reason",
                 ],
             )
@@ -151,6 +162,9 @@ class BacktestResult:
                         "remaining": str(order.remaining),
                         "submitted_at": order.submitted_at.isoformat(),
                         "active_at": order.active_at.isoformat(),
+                        "activated_at": (
+                            "" if order.activated_at is None else order.activated_at.isoformat()
+                        ),
                         "status": order.status.value,
                         "cancel_requested_at": (
                             ""
@@ -163,6 +177,9 @@ class BacktestResult:
                             else order.cancel_effective_at.isoformat()
                         ),
                         "queue_ahead": "" if order.queue_ahead is None else str(order.queue_ahead),
+                        "closed_at": (
+                            "" if order.closed_at is None else order.closed_at.isoformat()
+                        ),
                         "reason": order.reason,
                     }
                 )
@@ -198,6 +215,7 @@ class BacktestEngine:
         self.sessions: list[SessionResult] = []
         self._last_quote_decision: dict[date, datetime] = {}
         self._exited_dates: set[date] = set()
+        self._session_accounting_start: dict[date, dict[str, object]] = {}
 
     def _session_times(self, local_date: date) -> tuple[datetime, datetime]:
         zone = self.config.session.zone
@@ -207,7 +225,7 @@ class BacktestEngine:
         )
         return cutoff, exit_timestamp
 
-    def _timers(self, events: Iterable[MarketEvent]) -> list[TimerEvent]:
+    def _initial_timers(self, events: Iterable[MarketEvent]) -> list[TimerEvent]:
         dates = {
             event.timestamp.astimezone(self.config.session.zone).date()
             for event in events
@@ -215,17 +233,13 @@ class BacktestEngine:
         timers: list[TimerEvent] = []
         for local_date in sorted(dates):
             cutoff, exit_timestamp = self._session_times(local_date)
-            interval_ms = self.config.strategy.quote_interval_ms
-            if interval_ms > 0:
-                decision = datetime.combine(
+            if self.config.strategy.quote_interval_ms > 0:
+                quote_start = datetime.combine(
                     local_date,
                     self.config.session.quote_start,
                     tzinfo=self.config.session.zone,
                 )
-                step = timedelta(milliseconds=interval_ms)
-                while decision < cutoff:
-                    timers.append(TimerEvent(decision, TimerKind.DECISION))
-                    decision += step
+                timers.append(TimerEvent(quote_start, TimerKind.DECISION))
             timers.append(TimerEvent(cutoff, TimerKind.QUOTE_CUTOFF))
             timers.append(TimerEvent(exit_timestamp, TimerKind.EXIT))
         return timers
@@ -357,6 +371,7 @@ class BacktestEngine:
                 self.portfolio.apply_fill(fill)
 
         status = "complete" if not problems else "incomplete_exit"
+        session_pnl = self._session_pnl(local_date, status)
         self.sessions.append(
             SessionResult(
                 local_date=local_date.isoformat(),
@@ -366,6 +381,14 @@ class BacktestEngine:
                 target_relation_value=pair.target_relation_value,
                 relation_error=relation_error,
                 message="; ".join(problems),
+                net_pnl=session_pnl["net_pnl"],
+                fees=session_pnl["fees"],
+                maker_execution_edge=session_pnl["maker_execution_edge"],
+                exit_execution_edge=session_pnl["exit_execution_edge"],
+                common_mtm_pnl=session_pnl["common_mtm_pnl"],
+                spread_mtm_pnl=session_pnl["spread_mtm_pnl"],
+                pnl_identity_error=session_pnl["pnl_identity_error"],
+                pnl_by_contract=session_pnl["pnl_by_contract"],
             )
         )
         self._exited_dates.add(local_date)
@@ -407,8 +430,235 @@ class BacktestEngine:
             value -= self._taker_fee(contract_id, price, quantity)
         return value
 
+    @staticmethod
+    def _normalise_intervals(
+        intervals: list[tuple[datetime, datetime]],
+    ) -> list[tuple[datetime, datetime]]:
+        merged: list[tuple[datetime, datetime]] = []
+        for start, end in sorted(intervals):
+            if end <= start:
+                continue
+            if not merged or start > merged[-1][1]:
+                merged.append((start, end))
+                continue
+            previous_start, previous_end = merged[-1]
+            merged[-1] = (previous_start, max(previous_end, end))
+        return merged
+
+    @staticmethod
+    def _intersect_intervals(
+        left: list[tuple[datetime, datetime]],
+        right: list[tuple[datetime, datetime]],
+    ) -> list[tuple[datetime, datetime]]:
+        intersections: list[tuple[datetime, datetime]] = []
+        left_index = 0
+        right_index = 0
+        while left_index < len(left) and right_index < len(right):
+            start = max(left[left_index][0], right[right_index][0])
+            end = min(left[left_index][1], right[right_index][1])
+            if end > start:
+                intersections.append((start, end))
+            if left[left_index][1] <= right[right_index][1]:
+                left_index += 1
+            else:
+                right_index += 1
+        return intersections
+
+    @staticmethod
+    def _interval_seconds(intervals: list[tuple[datetime, datetime]]) -> Decimal:
+        return sum(
+            (Decimal(str((end - start).total_seconds())) for start, end in intervals),
+            ZERO,
+        )
+
+    def _execution_metrics(self) -> tuple[dict[str, object], dict[str, object]]:
+        windows: list[tuple[datetime, datetime]] = []
+        for session in self.sessions:
+            local_date = date.fromisoformat(session.local_date)
+            cutoff, _ = self._session_times(local_date)
+            quote_start = datetime.combine(
+                local_date,
+                self.config.session.quote_start,
+                tzinfo=self.config.session.zone,
+            )
+            windows.append((quote_start, cutoff))
+        quote_window_seconds = self._interval_seconds(windows)
+
+        intervals_by_key: dict[tuple[str, Side], list[tuple[datetime, datetime]]] = {}
+        for contract_id in self.config.instruments:
+            for side in (Side.BID, Side.ASK):
+                intervals: list[tuple[datetime, datetime]] = []
+                for order in self.order_manager.orders.values():
+                    if (
+                        order.contract_id != contract_id
+                        or order.side is not side
+                        or order.activated_at is None
+                        or order.closed_at is None
+                    ):
+                        continue
+                    for window_start, window_end in windows:
+                        start = max(order.activated_at, window_start)
+                        end = min(order.closed_at, window_end)
+                        if end > start:
+                            intervals.append((start, end))
+                intervals_by_key[(contract_id, side)] = self._normalise_intervals(intervals)
+
+        by_contract: dict[str, object] = {}
+        pair_intervals: list[tuple[datetime, datetime]] | None = None
+        for contract_id in self.config.instruments:
+            side_metrics: dict[str, object] = {}
+            contract_intervals: list[tuple[datetime, datetime]] | None = None
+            contract_orders = [
+                order
+                for order in self.order_manager.orders.values()
+                if order.contract_id == contract_id
+            ]
+            live_durations = [
+                Decimal(str((order.closed_at - order.activated_at).total_seconds()))
+                for order in contract_orders
+                if order.activated_at is not None
+                and order.closed_at is not None
+                and order.closed_at >= order.activated_at
+            ]
+            for side in (Side.BID, Side.ASK):
+                intervals = intervals_by_key[(contract_id, side)]
+                live_seconds = self._interval_seconds(intervals)
+                touch_seconds = self.order_manager.seconds_at_touch[(contract_id, side)]
+                side_metrics[side.value] = {
+                    "live_seconds": live_seconds,
+                    "quote_uptime_ratio": (
+                        None
+                        if quote_window_seconds == 0
+                        else live_seconds / quote_window_seconds
+                    ),
+                    "seconds_at_touch": touch_seconds,
+                    "touch_share_of_live": (
+                        None if live_seconds == 0 else touch_seconds / live_seconds
+                    ),
+                }
+                contract_intervals = (
+                    intervals
+                    if contract_intervals is None
+                    else self._intersect_intervals(contract_intervals, intervals)
+                )
+                pair_intervals = (
+                    intervals
+                    if pair_intervals is None
+                    else self._intersect_intervals(pair_intervals, intervals)
+                )
+            two_sided_seconds = self._interval_seconds(contract_intervals or [])
+            by_contract[contract_id] = {
+                "quote_window_seconds": quote_window_seconds,
+                "bid": side_metrics[Side.BID.value],
+                "ask": side_metrics[Side.ASK.value],
+                "two_sided_live_seconds": two_sided_seconds,
+                "two_sided_quote_uptime_ratio": (
+                    None
+                    if quote_window_seconds == 0
+                    else two_sided_seconds / quote_window_seconds
+                ),
+                "activated_orders": sum(
+                    order.activated_at is not None for order in contract_orders
+                ),
+                "rejected_orders": sum(
+                    order.status.value == "rejected" for order in contract_orders
+                ),
+                "cancel_requests": sum(
+                    order.cancel_requested_at is not None for order in contract_orders
+                ),
+                "replace_requests": self.order_manager.replace_requests_by_contract[
+                    contract_id
+                ],
+                "average_live_seconds": (
+                    None
+                    if not live_durations
+                    else sum(live_durations, ZERO) / Decimal(len(live_durations))
+                ),
+            }
+
+        pair_seconds = self._interval_seconds(pair_intervals or [])
+        pair_metrics = {
+            "quote_window_seconds": quote_window_seconds,
+            "four_sided_live_seconds": pair_seconds,
+            "four_sided_quote_uptime_ratio": (
+                None if quote_window_seconds == 0 else pair_seconds / quote_window_seconds
+            ),
+        }
+        return by_contract, pair_metrics
+
+    def _session_pnl(
+        self,
+        local_date: date,
+        status: str,
+    ) -> dict[str, object]:
+        start = self._session_accounting_start[local_date]
+        end = self.portfolio.accounting_snapshot()
+        start_contracts = start["contracts"]
+        end_contracts = end["contracts"]
+        assert isinstance(start_contracts, dict) and isinstance(end_contracts, dict)
+
+        positions_flat = all(
+            start_contracts[contract_id]["position_lots"] == 0
+            and end_contracts[contract_id]["position_lots"] == 0
+            for contract_id in self.config.instruments
+        )
+        realised = status == "complete" and positions_flat
+        by_contract: dict[str, dict[str, Decimal | None]] = {}
+        for contract_id in self.config.instruments:
+            contract_start = start_contracts[contract_id]
+            contract_end = end_contracts[contract_id]
+
+            def contract_delta(key: str) -> Decimal:
+                return Decimal(contract_end[key]) - Decimal(contract_start[key])
+
+            maker_edge = contract_delta("maker_execution_edge")
+            exit_edge = contract_delta("exit_execution_edge")
+            mark_mtm = contract_delta("mark_mtm_pnl")
+            fees = contract_delta("fees")
+            cash = contract_delta("cash")
+            decomposed = maker_edge + exit_edge + mark_mtm - fees
+            by_contract[contract_id] = {
+                "net_pnl": cash if realised else None,
+                "cash": cash,
+                "realized_gross": contract_delta("realized_gross"),
+                "fees": fees,
+                "maker_fees": contract_delta("maker_fees"),
+                "exit_fees": contract_delta("exit_fees"),
+                "execution_edge": maker_edge + exit_edge,
+                "maker_execution_edge": maker_edge,
+                "exit_execution_edge": exit_edge,
+                "mark_mtm_pnl": mark_mtm,
+                "decomposed_pnl": decomposed,
+                "pnl_identity_error": cash - decomposed if realised else None,
+                "turnover_mwh": contract_delta("turnover_mwh"),
+                "turnover_notional": contract_delta("turnover_notional"),
+            }
+
+        def delta(key: str) -> Decimal:
+            return Decimal(end[key]) - Decimal(start[key])
+
+        maker_edge = delta("maker_execution_edge")
+        exit_edge = delta("exit_execution_edge")
+        common_mtm = delta("common_mtm_pnl")
+        spread_mtm = delta("spread_mtm_pnl")
+        fees = delta("fees")
+        cash = delta("cash")
+        decomposed = maker_edge + exit_edge + common_mtm + spread_mtm - fees
+        return {
+            "net_pnl": cash if realised else None,
+            "fees": fees,
+            "maker_execution_edge": maker_edge,
+            "exit_execution_edge": exit_edge,
+            "common_mtm_pnl": common_mtm,
+            "spread_mtm_pnl": spread_mtm,
+            "pnl_identity_error": cash - decomposed if realised else None,
+            "pnl_by_contract": by_contract,
+        }
+
     def _summary(self) -> dict[str, object]:
         pair = self.config.pair
+        execution_by_contract, pair_quote_metrics = self._execution_metrics()
+        pnl_by_contract = self.portfolio.pnl_by_contract(self.books)
         liquidation_values = [
             point.equity_liquidation
             for point in self.equity_curve
@@ -489,6 +739,8 @@ class BacktestEngine:
             "maker_fees": maker_fees,
             "exit_fees": exit_fees,
             "execution_edge": self.portfolio.execution_edge,
+            "maker_execution_edge": self.portfolio.maker_execution_edge,
+            "exit_execution_edge": self.portfolio.exit_execution_edge,
             "forced_exit_edge": forced_exit_edge,
             "common_mtm_pnl": self.portfolio.common_mtm_pnl,
             "spread_mtm_pnl": self.portfolio.spread_mtm_pnl,
@@ -506,6 +758,8 @@ class BacktestEngine:
             "orders_submitted": len(self.order_manager.orders),
             "post_only_rejects": self.order_manager.n_post_only_rejects,
             "risk_rejects": self.order_manager.n_risk_rejects,
+            "cancel_requests": self.order_manager.n_cancel_requests,
+            "replace_requests": self.order_manager.n_replace_requests,
             "max_drawdown_liquidation": max_drawdown,
             "max_abs_common_mwh": max_common,
             "max_abs_spread_mwh": max_spread,
@@ -513,6 +767,9 @@ class BacktestEngine:
             "seconds_with_common_exposure": seconds_with_common_exposure,
             "max_abs_position_lots": {pair.leg_a: max_leg_a, pair.leg_b: max_leg_b},
             "end_positions": self.portfolio.quantities(),
+            "pnl_by_contract": pnl_by_contract,
+            "execution_by_contract": execution_by_contract,
+            "pair_quote_uptime": pair_quote_metrics,
             "fill_model": self.config.execution.fill_model,
             "relation_name": pair.relation_name,
             "relation_coefficients": {
@@ -537,11 +794,29 @@ class BacktestEngine:
         grouped: dict[datetime, list[MarketEvent | TimerEvent]] = defaultdict(list)
         for event in market_events:
             grouped[event.timestamp].append(event)
-        for timer in self._timers(market_events):
+        for timer in self._initial_timers(market_events):
             grouped[timer.timestamp].append(timer)
+        pending_timestamps = list(grouped)
+        heapify(pending_timestamps)
+        previous_timestamp: datetime | None = None
 
-        for timestamp in sorted(grouped):
-            batch = grouped[timestamp]
+        def schedule_timer(timestamp: datetime, kind: TimerKind) -> None:
+            existing = grouped.get(timestamp)
+            if existing is None:
+                grouped[timestamp] = [TimerEvent(timestamp, kind)]
+                heappush(pending_timestamps, timestamp)
+                return
+            if not any(isinstance(event, TimerEvent) and event.kind is kind for event in existing):
+                existing.append(TimerEvent(timestamp, kind))
+
+        while pending_timestamps:
+            timestamp = heappop(pending_timestamps)
+            batch = grouped.pop(timestamp)
+            local_date = timestamp.astimezone(self.config.session.zone).date()
+            if local_date not in self._session_accounting_start:
+                self._session_accounting_start[local_date] = (
+                    self.portfolio.accounting_snapshot()
+                )
             trades = sorted(
                 (event for event in batch if isinstance(event, Trade)),
                 key=lambda event: (event.sequence, event.contract_id, event.source_row),
@@ -551,13 +826,20 @@ class BacktestEngine:
                 (event for event in batch if isinstance(event, TimerEvent)),
                 key=lambda event: {
                     TimerKind.DECISION: 0,
-                    TimerKind.QUOTE_CUTOFF: 1,
-                    TimerKind.EXIT: 2,
+                    TimerKind.RECONCILE: 1,
+                    TimerKind.QUOTE_CUTOFF: 2,
+                    TimerKind.EXIT: 3,
                 }[event.kind],
             )
 
             self._expire_stale_orders_before(timestamp)
             self.order_manager.advance_before(timestamp, self.books)
+            if previous_timestamp is not None and self._can_quote(previous_timestamp):
+                self.order_manager.record_touch_interval(
+                    previous_timestamp,
+                    timestamp,
+                    self.books,
+                )
             eligible_ids = self.order_manager.eligible_order_ids(timestamp)
             fills_in_batch = 0
 
@@ -601,7 +883,7 @@ class BacktestEngine:
             self.order_manager.advance_through(timestamp, self.books)
 
             for timer in timers:
-                if timer.kind is TimerKind.DECISION:
+                if timer.kind in {TimerKind.DECISION, TimerKind.RECONCILE}:
                     pass
                 elif timer.kind is TimerKind.QUOTE_CUTOFF:
                     self.order_manager.cancel_all(timestamp)
@@ -613,32 +895,46 @@ class BacktestEngine:
                 if not self._books_fresh(timestamp):
                     self.order_manager.reconcile([], timestamp, lambda _intent, _orders: False)
                 else:
-                    local_date = timestamp.astimezone(self.config.session.zone).date()
                     last_decision = self._last_quote_decision.get(local_date)
                     elapsed_ms = (
                         None
                         if last_decision is None
                         else (timestamp - last_decision).total_seconds() * 1000
                     )
-                    due = (
+                    interval_ms = self.config.strategy.quote_interval_ms
+                    replacement_due = any(
+                        timer.kind is TimerKind.RECONCILE for timer in timers
+                    )
+                    regular_decision_due = (
                         last_decision is None
                         or fills_in_batch > 0
-                        or elapsed_ms >= self.config.strategy.quote_interval_ms
+                        or interval_ms == 0
+                        or elapsed_ms >= interval_ms
+                        or (not replacement_due and not self.order_manager.open_orders())
                     )
-                    if due:
+                    if regular_decision_due or replacement_due:
                         intents = self.strategy.quote(
                             timestamp,
                             self.books,
                             self.portfolio.quantities(),
                         )
-                        self.order_manager.reconcile(
+                        replacement_times = self.order_manager.reconcile(
                             intents,
                             timestamp,
                             lambda intent, orders: self.risk.allow_order(
                                 self.portfolio.quantities(), orders, intent
                             ),
                         )
-                        self._last_quote_decision[local_date] = timestamp
+                        cutoff, _ = self._session_times(local_date)
+                        for replacement_time in replacement_times:
+                            if timestamp < replacement_time < cutoff:
+                                schedule_timer(replacement_time, TimerKind.RECONCILE)
+                        if regular_decision_due:
+                            self._last_quote_decision[local_date] = timestamp
+                            if interval_ms > 0:
+                                next_decision = timestamp + timedelta(milliseconds=interval_ms)
+                                if next_decision < cutoff:
+                                    schedule_timer(next_decision, TimerKind.DECISION)
             elif timers or quotes or trades:
                 # Before quote_start this is a no-op; after cutoff it keeps the
                 # invariant that no passive order survives accidentally.
@@ -648,6 +944,7 @@ class BacktestEngine:
                     self.order_manager.reconcile([], timestamp, lambda _i, _o: False)
 
             self._record_equity(timestamp)
+            previous_timestamp = timestamp
 
         result = BacktestResult(
             summary=self._summary(),

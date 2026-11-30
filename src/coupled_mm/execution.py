@@ -33,6 +33,14 @@ class OrderManager:
         self._ids = count(1)
         self.n_post_only_rejects = 0
         self.n_risk_rejects = 0
+        self.n_cancel_requests = 0
+        self.n_replace_requests = 0
+        self.replace_requests_by_contract = {contract_id: 0 for contract_id in config.instruments}
+        self.seconds_at_touch = {
+            (contract_id, side): ZERO
+            for contract_id in config.instruments
+            for side in (Side.BID, Side.ASK)
+        }
 
     def open_orders(self) -> list[Order]:
         return [order for order in self.orders.values() if order.is_open]
@@ -59,6 +67,7 @@ class OrderManager:
         order.cancel_effective_at = now + timedelta(
             milliseconds=self.config.execution.cancel_latency_ms
         )
+        self.n_cancel_requests += 1
         if order.status in {OrderStatus.LIVE, OrderStatus.PARTIAL}:
             order.status = OrderStatus.CANCEL_PENDING
 
@@ -115,11 +124,41 @@ class OrderManager:
         else:
             before = lambda value: value < timestamp
         for order in self.open_orders():
+            if (
+                order.status is OrderStatus.PENDING
+                and before(order.active_at)
+                and (
+                    order.cancel_effective_at is None
+                    or order.active_at < order.cancel_effective_at
+                )
+            ):
+                self._activate(order, order.active_at, books)
             if order.cancel_effective_at is not None and before(order.cancel_effective_at):
                 self._cancel(order, order.cancel_effective_at)
                 continue
-            if order.status is OrderStatus.PENDING and before(order.active_at):
-                self._activate(order, order.active_at, books)
+
+    def record_touch_interval(
+        self,
+        start: datetime,
+        end: datetime,
+        books: dict[str, BookQuote],
+    ) -> None:
+        """Accumulate exact resting time at the displayed touch between market events."""
+
+        if end <= start:
+            return
+        for order in self.orders.values():
+            if order.activated_at is None or order.contract_id not in books:
+                continue
+            interval_start = max(start, order.activated_at)
+            interval_end = min(end, order.closed_at) if order.closed_at is not None else end
+            if interval_end <= interval_start:
+                continue
+            book = books[order.contract_id]
+            touch = book.bid_price if order.side is Side.BID else book.ask_price
+            if order.price == touch:
+                seconds = Decimal(str((interval_end - interval_start).total_seconds()))
+                self.seconds_at_touch[(order.contract_id, order.side)] += seconds
 
     def advance_before(self, timestamp: datetime, books: dict[str, BookQuote]) -> None:
         self._advance(timestamp, books, inclusive=False)
@@ -307,7 +346,8 @@ class OrderManager:
         intents: list[QuoteIntent],
         now: datetime,
         risk_check: RiskCheck,
-    ) -> None:
+    ) -> set[datetime]:
+        replacement_times: set[datetime] = set()
         desired = {(intent.contract_id, intent.side): intent for intent in intents}
         keys = [
             (contract_id, side)
@@ -347,11 +387,23 @@ class OrderManager:
             if reusable is not None:
                 continue
             for order in existing:
+                newly_requested = order.cancel_effective_at is None
                 self.request_cancel(order, now)
+                if newly_requested:
+                    self.n_replace_requests += 1
+                    self.replace_requests_by_contract[intent.contract_id] += 1
+                if order.cancel_effective_at is not None:
+                    replacement_times.add(order.cancel_effective_at)
             if existing:
                 # No overlapping replacement during the cancel/fill race.
-                continue
+                for order in existing:
+                    if order.cancel_effective_at is not None and order.cancel_effective_at <= now:
+                        self._cancel(order, order.cancel_effective_at)
+                if any(order.is_open for order in existing):
+                    continue
+                replacement_times.discard(now)
             if risk_check(intent, self.open_orders()):
                 self.submit(intent, now)
             else:
                 self.n_risk_rejects += 1
+        return replacement_times

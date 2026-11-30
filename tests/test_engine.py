@@ -211,8 +211,38 @@ def test_decision_timer_reprices_relation_without_new_market_event() -> None:
         ]
     )
 
-    assert any(order.submitted_at == _at(11, 30, 0) for order in result.orders)
+    replacement_time = _at(11, 15, 0, 250_000)
+    assert any(order.submitted_at == replacement_time for order in result.orders)
+    assert result.summary["pair_quote_uptime"]["four_sided_quote_uptime_ratio"] == D("1")
     assert result.sessions[0].status == "complete"
+
+
+def test_next_decision_timer_is_anchored_to_an_off_grid_decision() -> None:
+    engine = BacktestEngine(
+        _config(max_quote_age_ms=3_600_000, quote_interval_ms=15 * 60 * 1_000)
+    )
+    start = _at(11, 0, 0, 100_000)
+    final = _at(11, 44, 59, 900_000)
+    decisions: list[datetime] = []
+    original_quote = engine.strategy.quote
+
+    def recording_quote(timestamp, books, positions):
+        decisions.append(timestamp)
+        return original_quote(timestamp, books, positions)
+
+    engine.strategy.quote = recording_quote
+    engine.run(
+        [
+            _quote(start, "A"),
+            _quote(start, "B"),
+            _quote(final, "A"),
+            _quote(final, "B"),
+        ]
+    )
+
+    assert start in decisions
+    assert _at(11, 15, 0, 100_000) in decisions
+    assert _at(11, 15, 0) not in decisions
 
 
 def test_previous_days_other_leg_is_not_used_for_new_session_quotes() -> None:

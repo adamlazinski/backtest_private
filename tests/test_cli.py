@@ -25,6 +25,12 @@ def test_example_cli_is_reproducible_and_writes_auditable_outputs(tmp_path: Path
     assert first["net_pnl"] == 4.0
     assert first["pnl_identity_error"] == 0.0
     assert first["end_positions"] == {"POWER_1200": 0.0, "POWER_1230": 0.0}
+    assert first["maker_execution_edge"] == 0.0
+    assert first["exit_execution_edge"] == -1.0
+    assert first["forced_exit_edge"] == first["exit_execution_edge"]
+    assert first["pnl_by_contract"]["POWER_1200"]["net_pnl"] == 3.0
+    assert first["pnl_by_contract"]["POWER_1230"]["net_pnl"] == 1.0
+    assert sum(item["net_pnl"] for item in first["pnl_by_contract"].values()) == 4.0
     assert {path.name for path in tmp_path.iterdir()} == {
         "effective_config.json",
         "analysis.json",
@@ -38,6 +44,11 @@ def test_example_cli_is_reproducible_and_writes_auditable_outputs(tmp_path: Path
     analysis = json.loads((tmp_path / "analysis.json").read_text())
     assert analysis["relation"]["name"] == "power_1230_minus_power_1200"
     assert analysis["pnl"]["realised_net_pnl"] == 4.0
+    assert analysis["pnl"]["maker_execution_edge"] == 0.0
+    assert analysis["pnl"]["exit_execution_edge"] == -1.0
+    assert analysis["by_contract"]["POWER_1200"]["pnl"]["net_pnl"] == 3.0
+    assert analysis["sessions"][0]["net_pnl"] == 4.0
+    assert analysis["sessions"][0]["pnl_identity_error"] == 0.0
 
     second_dir = tmp_path / "second"
     args[-1] = str(second_dir)

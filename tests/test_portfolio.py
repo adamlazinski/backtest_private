@@ -64,3 +64,46 @@ def test_common_and_spread_mark_decomposition_is_exact() -> None:
     assert portfolio.common_mtm_pnl == 0
     assert portfolio.spread_mtm_pnl == Decimal("10")
     assert portfolio.equity_mid(new) == Decimal("10")
+
+
+def test_contract_pnl_splits_maker_exit_and_closes_identity() -> None:
+    portfolio = Portfolio(_instruments())
+    portfolio.apply_fill(
+        Fill(
+            timestamp=NOW,
+            order_id="maker",
+            contract_id="A",
+            side=Side.BID,
+            price=Decimal("100"),
+            quantity=Decimal("1"),
+            fee=Decimal("1"),
+            kind=FillKind.MAKER,
+            reason="test",
+            reference_mid=Decimal("101"),
+        )
+    )
+    old = {"A": _book("A", "100.5", "101.5"), "B": _book("B", "99.5", "100.5")}
+    new = {"A": _book("A", "102.5", "103.5"), "B": _book("B", "99.5", "100.5")}
+    portfolio.record_mark_move(old, new, "A", "B")
+    portfolio.apply_fill(
+        Fill(
+            timestamp=NOW,
+            order_id="exit",
+            contract_id="A",
+            side=Side.ASK,
+            price=Decimal("102"),
+            quantity=Decimal("1"),
+            fee=Decimal("2"),
+            kind=FillKind.EXIT,
+            reason="test",
+            reference_mid=Decimal("103"),
+        )
+    )
+
+    pnl = portfolio.pnl_by_contract(new)["A"]
+    assert pnl["net_pnl"] == Decimal("1")
+    assert pnl["maker_execution_edge"] == Decimal("2")
+    assert pnl["exit_execution_edge"] == Decimal("-2")
+    assert pnl["mark_mtm_pnl"] == Decimal("4")
+    assert pnl["fees"] == Decimal("3")
+    assert pnl["pnl_identity_error"] == 0

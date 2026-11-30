@@ -37,6 +37,8 @@ def analyze_backtest(result: BacktestResult, config: BacktestConfig) -> dict[str
             "exit_fill_mwh": ZERO,
             "maker_buy_mwh": ZERO,
             "maker_sell_mwh": ZERO,
+            "pnl": result.summary["pnl_by_contract"][contract_id],
+            "quote_quality": result.summary["execution_by_contract"][contract_id],
         }
         for contract_id, instrument in config.instruments.items()
     }
@@ -75,6 +77,14 @@ def analyze_backtest(result: BacktestResult, config: BacktestConfig) -> dict[str
             "target_relation_value": session.target_relation_value,
             "relation_error": session.relation_error,
             "message": session.message,
+            "net_pnl": session.net_pnl,
+            "fees": session.fees,
+            "maker_execution_edge": session.maker_execution_edge,
+            "exit_execution_edge": session.exit_execution_edge,
+            "common_mtm_pnl": session.common_mtm_pnl,
+            "spread_mtm_pnl": session.spread_mtm_pnl,
+            "pnl_identity_error": session.pnl_identity_error,
+            "pnl_by_contract": session.pnl_by_contract,
         }
         sessions.append(item)
         if session.status != "complete":
@@ -111,7 +121,15 @@ def analyze_backtest(result: BacktestResult, config: BacktestConfig) -> dict[str
                 _ratio(Decimal(net_pnl), Decimal(turnover)) if net_pnl is not None else None
             ),
             "fees": result.summary["fees"],
+            "maker_fees": result.summary["maker_fees"],
+            "exit_fees": result.summary["exit_fees"],
+            "execution_edge": result.summary["execution_edge"],
+            "maker_execution_edge": result.summary["maker_execution_edge"],
+            "exit_execution_edge": result.summary["exit_execution_edge"],
             "forced_exit_edge": result.summary["forced_exit_edge"],
+            "common_mtm_pnl": result.summary["common_mtm_pnl"],
+            "spread_mtm_pnl": result.summary["spread_mtm_pnl"],
+            "pnl_identity_error": result.summary["pnl_identity_error"],
             "max_drawdown_liquidation": result.summary["max_drawdown_liquidation"],
         },
         "execution": {
@@ -122,6 +140,9 @@ def analyze_backtest(result: BacktestResult, config: BacktestConfig) -> dict[str
             "exit_fills": result.summary["exit_fills"],
             "post_only_rejects": result.summary["post_only_rejects"],
             "risk_rejects": result.summary["risk_rejects"],
+            "cancel_requests": result.summary["cancel_requests"],
+            "replace_requests": result.summary["replace_requests"],
+            "pair_quote_uptime": result.summary["pair_quote_uptime"],
         },
         "by_contract": by_contract,
         "sessions": sessions,

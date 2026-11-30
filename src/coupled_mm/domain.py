@@ -60,6 +60,7 @@ class FillKind(str, Enum):
 
 class TimerKind(str, Enum):
     DECISION = "decision"
+    RECONCILE = "reconcile"
     QUOTE_CUTOFF = "quote_cutoff"
     EXIT = "exit"
 

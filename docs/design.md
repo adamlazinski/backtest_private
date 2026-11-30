@@ -230,7 +230,10 @@ Następnie stosujemy post-only:
 Cancel/replace następuje dopiero po zmianie co najmniej `refresh_ticks`, zmianie
 rozmiaru albo naruszeniu ryzyka. Zegar `quote_interval_ms` przelicza relację
 również wtedy, gdy L1 jest rzadki; niezmieniona cena zachowuje istniejący order
-i jego kolejkę.
+i jego kolejkę. Kolejny zegar decyzji jest liczony od faktycznej poprzedniej
+decyzji, a nie od stałej siatki `quote_start`. Po zmianie ceny replacement jest
+próbowany przy `cancel_effective_at`, bez dodatkowego oczekiwania na następny
+interwał decyzji i bez nakładania starego oraz nowego orderu.
 
 ## 9. Model wykonania L1
 
@@ -322,6 +325,7 @@ różnicę między mid markiem a likwidacją.
 
 - gross i net PnL,
 - maker fees/rebates, taker fees i koszt końcowej likwidacji,
+- PnL globalny, per sesję i per kontrakt, z osobnym maker/exit edge,
 - PnL przypisany spread capture oraz zmianie basis,
 - turnover i liczba filli maker/exit,
 - peak inventory A, B, common, spread i gross,
@@ -332,8 +336,13 @@ różnicę między mid markiem a likwidacją.
 - hash configu i plików wejściowych,
 - nazwa i wersja modelu filli.
 
-Quote uptime, średnie inventory, rozmiary filli per kontrakt i dokładny czas
-leggingu pozostają metrykami do dodania po poznaniu schematu prywatnego feedu.
+Raport execution zawiera również quote uptime per strona i kontrakt, uptime
+dwustronny/czterostronny, czas na aktualnym touchu, średni czas życia orderu oraz
+liczbę cancel/replace. `quoted_mwh` pozostaje licznikiem wysłanego nominału, a nie
+metryką czasu obecności w rynku.
+
+Średnie inventory, rozmiary filli per kontrakt i dokładny czas leggingu pozostają
+metrykami do dodania po poznaniu schematu prywatnego feedu.
 
 ## 13. Najważniejsze testy akceptacyjne
 

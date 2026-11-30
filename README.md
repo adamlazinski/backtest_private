@@ -76,8 +76,9 @@ Pythonie. Gotowy wzór znajduje się w [docs/parquet_input.md](docs/parquet_inpu
 
 Każdy run zapisuje obok surowych raportów:
 
-- `analysis.json` — zrealizowany PnL tylko dla kompletnych exitów, fill ratio
-  per kontrakt, terminalny błąd relacji i ostrzeżenia o założeniach execution;
+- `analysis.json` — zrealizowany PnL globalnie, per sesję i per kontrakt,
+  osobny maker/exit edge, fill ratio, quote uptime, czas na touchu, terminalny
+  błąd relacji i ostrzeżenia o założeniach execution;
 - `manifest.json` — hash plików, format i zastosowane mapowanie kolumn;
 - `effective_config.json` — dokładny config użyty w runie.
 
@@ -85,6 +86,12 @@ Sama logika ceny jest dostępna niezależnie od silnika jako
 `CoupledQuoteModel(config).build(timestamp, books, positions)`. Zwraca czysty
 `QuotePlan` z fair value i czterema intencjami; nie składa zleceń, nie wykonuje
 filli i dlatego łatwo ją użyć/testować także poza backtesterem.
+
+`quote_interval_ms` jest liczony od rzeczywistej ostatniej decyzji, również gdy
+pierwszy book albo fill wypadł poza równą siatką zegara. Zmiana ceny wysyła cancel,
+a replacement jest próbowany dokładnie po `cancel_effective_at`; nie czeka na
+kolejny pełny interwał. `orders.csv` zapisuje osobno planowane `active_at`, faktyczne
+`activated_at` i `closed_at`, dzięki czemu raportowany uptime można audytować.
 
 ## Uczciwe ograniczenia modelu filli
 
