@@ -135,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--delivery-start-column", default="delivery_start")
     parser.add_argument("--pair-interval-minutes", type=int, default=30)
-    parser.add_argument("--quote-lead-minutes", type=int, default=60)
+    parser.add_argument("--quote-lead-minutes", type=int, default=180)
     parser.add_argument("--exit-lead-minutes", type=int, default=15)
     return parser
 

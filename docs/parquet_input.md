@@ -187,9 +187,11 @@ PYTHONPATH=src python3 -m coupled_mm.day_runner \
   --output-dir outputs/2026-01-15
 ```
 
-Domyślny czas sesji każdej pary to od 60 minut przed `delivery_start` pierwszej
-nogi do 15 minut przed nim — dokładnie odpowiednik 11:00–11:45 dla kontraktu
-12:00. Zmień to jawnie przez `--quote-lead-minutes` i
+Domyślny czas sesji każdej pary to od 3 godzin przed `delivery_start` pierwszej
+(wcześniejszej) nogi do 15 minut przed nim. W tym całym oknie strategia market
+make’uje obie nogi względem siebie; wyjście i anulowanie quote’ów odnoszą się
+zawsze do wcześniejszego delivery w parze. Zmień czas startu jawnie przez
+`--quote-lead-minutes` i
 `--exit-lead-minutes`; długość pary zmienia `--pair-interval-minutes`.
 `day_summary.json` w katalogu wyjściowym zawiera status każdej pary, a pełne
 raporty znajdują się pod `pairs/<delivery_A>__<delivery_B>/`.

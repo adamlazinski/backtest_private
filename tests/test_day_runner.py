@@ -88,6 +88,8 @@ def test_day_runner_discovers_adjacent_deliveries_and_uses_datetime_index(tmp_pa
     assert summary["discovered_contracts"] == 2
     assert len(summary["pairs"]) == 1
     assert summary["pairs"][0]["status"] == "complete"
+    assert summary["pairs"][0]["quote_start"] == "2026-01-15T09:00:00+01:00"
+    assert summary["pairs"][0]["exit_time"] == "2026-01-15T11:45:00+01:00"
     pair_summary = (
         output_dir
         / "pairs"
