@@ -17,6 +17,7 @@ dev = ["pytest>=8", "ruff>=0.8"]
 
 [project.scripts]
 coupled-mm = "coupled_mm.cli:main"
+coupled-mm-day = "coupled_mm.day_runner:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

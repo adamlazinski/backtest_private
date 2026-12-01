@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from collections.abc import Iterator, Mapping
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -22,6 +23,7 @@ _TRADE_FIELD_NAMES = ("timestamp", "contract_id", "price", "size", "aggressor_si
 QUOTE_COLUMNS = frozenset(_QUOTE_FIELD_NAMES)
 TRADE_COLUMNS = frozenset(_TRADE_FIELD_NAMES)
 _PARQUET_SUFFIXES = {".parquet", ".pq"}
+_PARQUET_INDEX_SENTINEL = "__index__"
 
 
 def _default_mapping(columns: tuple[str, ...]) -> dict[str, str]:
@@ -138,6 +140,53 @@ def _source_columns(mapping: Mapping[str, str]) -> list[str]:
     return list(dict.fromkeys([*mapping.values(), *optional]))
 
 
+def _parquet_index_column(parquet: object, names: set[str], path: Path) -> str:
+    """Return the physical column used for a pandas Parquet index.
+
+    pandas serialises a datetime index as a normal Parquet column (usually
+    ``__index_level_0__``) and stores its logical role in schema metadata.  The
+    backtester accepts ``"__index__"`` as an explicit mapping and also falls
+    back to this metadata when a requested timestamp column is absent.
+    """
+
+    metadata = getattr(getattr(parquet, "schema_arrow", None), "metadata", None) or {}
+    raw = metadata.get(b"pandas")
+    if raw is not None:
+        try:
+            index_columns = json.loads(raw.decode("utf-8")).get("index_columns", [])
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{path}: invalid pandas Parquet metadata: {exc}") from exc
+        physical = [column for column in index_columns if isinstance(column, str)]
+        if len(physical) == 1 and physical[0] in names:
+            return physical[0]
+    if "__index_level_0__" in names:
+        return "__index_level_0__"
+    raise ValueError(
+        f"{path}: timestamp maps to {_PARQUET_INDEX_SENTINEL!r}, but the Parquet file "
+        "does not expose one physical pandas index column"
+    )
+
+
+def _resolve_parquet_mapping(
+    parquet: object,
+    mapping: Mapping[str, str],
+    path: Path,
+) -> dict[str, str]:
+    names = set(parquet.schema_arrow.names)
+    resolved = dict(mapping)
+    timestamp_source = resolved["timestamp"]
+    if timestamp_source == _PARQUET_INDEX_SENTINEL:
+        resolved["timestamp"] = _parquet_index_column(parquet, names, path)
+    elif timestamp_source not in names:
+        # A DataFrame saved with ``to_parquet`` often has no literal
+        # ``timestamp`` column: its DatetimeIndex is the timestamp instead.
+        try:
+            resolved["timestamp"] = _parquet_index_column(parquet, names, path)
+        except ValueError:
+            pass
+    return resolved
+
+
 def _iter_csv_rows(
     path: Path,
     mapping: Mapping[str, str],
@@ -171,16 +220,17 @@ def _iter_parquet_rows(
     except Exception as exc:
         raise ValueError(f"{path}: cannot open a Parquet file: {exc}") from exc
     names = set(parquet.schema_arrow.names)
-    missing = sorted(set(mapping.values()) - names)
+    resolved_mapping = _resolve_parquet_mapping(parquet, mapping, path)
+    missing = sorted(set(resolved_mapping.values()) - names)
     if missing:
         raise ValueError(f"{path}: missing columns {missing}")
-    columns = [name for name in _source_columns(mapping) if name in names]
+    columns = [name for name in _source_columns(resolved_mapping) if name in names]
     row_number = 1
     try:
         for batch in parquet.iter_batches(columns=columns, batch_size=65_536):
             for row in batch.to_pylist():
                 row_number += 1
-                canonical = {name: row[source] for name, source in mapping.items()}
+                canonical = {name: row[source] for name, source in resolved_mapping.items()}
                 canonical["sequence"] = row.get("sequence")
                 canonical["trade_id"] = row.get("trade_id")
                 yield row_number, canonical

@@ -7,6 +7,13 @@ CLI rozpoznaje format po rozszerzeniu: `.parquet` i `.pq` są czytane przez
 ten sam walidator: timestamp musi mieć strefę/offset, ceny muszą być na siatce
 ticka, książka nie może być crossed, a trade musi mieć znaną stronę agresora.
 
+Jeżeli Parquet powstał przez `DataFrame.to_parquet()` i czas jest
+`DatetimeIndex`, nie trzeba robić z niego zwykłej kolumny. Ustaw w mapowaniu
+`"timestamp": "__index__"`. Reader odczyta fizyczną kolumnę indeksu z metadanych
+pandas (zwykle `__index_level_0__`). Gdy w mappingu zostawisz `"timestamp"`, a
+literalnej kolumny o tej nazwie nie ma, ten sam pandasowy indeks jest wykrywany
+automatycznie.
+
 Wymagany jest Python 3.11+ oraz zależność runtime `pyarrow` instalowana wraz z
 projektem:
 
@@ -131,6 +138,61 @@ agresora: `SELL` może wypełnić nasz bid, a `BUY` nasz ask. Sam order book L1
 nie wystarcza do uczciwego odtworzenia kolejki. Gdy nie masz trade’ów, można
 uruchomić scenariusz `quote_through`, ale należy go traktować jako mniej
 wiarygodny sensitivity test, a nie wynik bazowy.
+
+## Jeden Parquet z całym dniem i wszystkimi delivery
+
+Polecenie `coupled-mm-day` wykrywa wszystkie różne wartości `delivery_start` w
+Parquet orderbooków. Domyślnie tworzy niezależny run dla każdej pary o
+kolejnych startach oddalonych dokładnie o 30 minut: `12:00–12:30`,
+`12:30–13:00` itd. Każdy run ma własne pozycje i PnL — nie miesza ekspozycji
+między parami.
+
+W pliku quotes wymagane są: pandasowy indeks czasu (lub zwykła kolumna czasu),
+`delivery_start`, oraz kolumny L1. W pliku trades muszą być: ten sam rodzaj
+timestampu, `delivery_start`, cena, rozmiar i strona agresora. `delivery_start`
+powinien mieć ISO-8601 z offsetem; przy wartości bez offsetu interpretujemy go
+jako czas z `session.timezone` w configu.
+
+Config pozostaje szablonem parametrów: tick, lot, MWh, limity, target relacji,
+opłaty i latency są kopiowane do każdego wykrytego delivery. Wstaw przy tym
+mapping indeksu i rzeczywistych nazw L1, np.:
+
+```json
+"data": {
+  "quote_columns": {
+    "timestamp": "__index__",
+    "contract_id": "delivery_start",
+    "bid_price": "bid_px_1",
+    "bid_size": "bid_qty_1",
+    "ask_price": "ask_px_1",
+    "ask_size": "ask_qty_1"
+  },
+  "trade_columns": {
+    "timestamp": "__index__",
+    "contract_id": "delivery_start",
+    "price": "trade_price",
+    "size": "trade_qty",
+    "aggressor_side": "aggressor_side"
+  }
+}
+```
+
+Uruchomienie całego pliku dnia:
+
+```bash
+PYTHONPATH=src python3 -m coupled_mm.day_runner \
+  --config configs/private_provider.json \
+  --quotes data/orderbooks_2026-01-15.parquet \
+  --trades data/trades_2026-01-15.parquet \
+  --output-dir outputs/2026-01-15
+```
+
+Domyślny czas sesji każdej pary to od 60 minut przed `delivery_start` pierwszej
+nogi do 15 minut przed nim — dokładnie odpowiednik 11:00–11:45 dla kontraktu
+12:00. Zmień to jawnie przez `--quote-lead-minutes` i
+`--exit-lead-minutes`; długość pary zmienia `--pair-interval-minutes`.
+`day_summary.json` w katalogu wyjściowym zawiera status każdej pary, a pełne
+raporty znajdują się pod `pairs/<delivery_A>__<delivery_B>/`.
 
 ## Uruchomienie
 

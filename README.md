@@ -49,6 +49,12 @@ wgranie prywatnego Parquet z mapowaniem nazw dostawcy —
 Przykłady konfiguracji czasu dostawy, UK–FR i pół godziny vs dwie godziny są w
 [docs/relations.md](docs/relations.md).
 
+Jeżeli jeden Parquet zawiera cały dzień i wszystkie kontrakty, użyj
+`coupled-mm-day`: wykryje `delivery_start` i policzy niezależnie wszystkie
+sąsiednie pary 30-minutowe. Obsługuje też timestamp zapisany jako pandasowy
+`DatetimeIndex`; kompletna konfiguracja i komenda są w
+[docs/parquet_input.md](docs/parquet_input.md#jeden-parquet-z-całym-dniem-i-wszystkimi-delivery).
+
 Obok konfiguracji coupled są dwa obowiązkowe kontrolne warianty na ten sam
 tape: `configs/independent.json` wyłącza wagę targetu, a
 `configs/placebo.json` odwraca target na `+5`. Przewaga strategii ma znaczenie
